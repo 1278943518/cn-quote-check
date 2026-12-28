@@ -1,0 +1,66 @@
+name: Check public quote responses
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  live:
+    if: github.event.repository.visibility == 'public' && github.repository == '1278943518/cn-quote-check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate date and fields
+        shell: python
+        run: |
+          import datetime as dt, json, time, urllib.request as web,urllib.parse as urls,urllib.error
+          today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+          end=today.isoformat()
+          start=(today-dt.timedelta(days=42)).isoformat()
+          def fetch(url,params=None,codec='utf-8'):
+              if params:url+='?'+urls.urlencode(params)
+              req=web.Request(url,headers={'User-Agent':'Mozilla/5.0','Referer':'https://finance.sina.com.cn/'})
+              with web.urlopen(req,timeout=14) as r:
+                  return r.read(4000000).decode(codec)
+          def test(key,fn):
+              for i in range(2):
+                  try:
+                      val=fn()
+                      print('PROBE',key,*val,flush=True)
+                      return val
+                  except Exception as e:
+                      error=(type(e).__name__,getattr(e,'code',None))
+                      time.sleep(1)
+              print('PROBE',key,'ERROR',*error,flush=True)
+          def quotes():
+              sample=['sh600000','sz000001','sz300750','sh688981','sh600519','sz002205','sz301105','sh603028']
+              raw=fetch('https://qt.gtimg.cn/q='+','.join(sample),codec='gb18030')
+              rows=[x.split('~') for x in raw.splitlines()]
+              rows=[r for r in rows if len(r)>=49 and float(r[3])>0 and float(r[4])>0]
+              ok={r[2] for r in rows if r[30][:8]==end.replace('-','') and r[30][8:12]>='1500'}
+              return [len(rows),len(ok),max(int(x[30][:8]) for x in rows)]
+          def sina():
+              a=json.loads(fetch('https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=sh000300&scale=240&ma=no&datalen=420'))
+              return len(a),str(dt.date.fromisoformat(a[-1]['day'])),float(a[-1]['close'])
+          def hist(ticker,adj=False):
+              url='https://web.ifzq.gtimg.cn/appstock/app/'+('fqkline/get' if adj else 'kline/kline')
+              a=json.loads(fetch(url+'?param='+ticker+',day,'+(start if ticker!='sh000300' else '')+','+(end if ticker!='sh000300' else '')+',420'+(',qfq' if adj else '')))['data'][ticker]
+              rows=a.get('qfqday',a.get('day',[]))
+              return len(rows),str(dt.date.fromisoformat(rows[-1][0])),float(rows[-1][2])
+          def ebar():
+              p=dict(secid='1.600000',klt=101,fqt=0,beg=start.replace('-',''),end=end.replace('-',''),fields1='f1,f2,f3,f4,f5,f6',fields2='f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61')
+              r=json.loads(fetch('https://push2his.eastmoney.com/api/qt/stock/kline/get',p))['data']['klines']
+              return len(r),str(dt.date.fromisoformat(r[-1].split(',')[0])),float(r[-1].split(',')[2])
+          def report(name,field,day,cols):
+              p={'reportName':'RPT_'+name,'columns':cols,'pageSize':10,'pageNumber':1,'sortColumns':'SECURITY_CODE','sortTypes':1,'filter':"("+field+"='"+day+"')"}
+              z=json.loads(fetch('https://datacenter-web.eastmoney.com/api/data/v1/get',p))['result']
+              return int(z['count']),sum(str(i[field]).startswith(day) for i in z['data'])
+          q=test('tencent_close',quotes)
+          a=test('sina_index',sina)
+          b=test('tencent_index',lambda:hist('sh000300'))
+          t=test('tencent_daily',lambda:hist('sh600000'))
+          f=test('tencent_adjusted',lambda:hist('sh600000',True))
+          e=test('eastmoney_daily',ebar)
+          d=test('eastmoney_values',lambda:report('VALUEANALYSIS_DET','TRADE_DATE',end,'SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE,CLOSE_PRICE,TOTAL_MARKET_CAP,NOTLIMITED_MARKETCAP_A,FREE_SHARES_A,TOTAL_SHARES,BOARD_NAME,TRADE_MARKET,PE_TTM'))
+          h=test('eastmoney_holders',lambda:report('HOLDERNUM_DET','END_DATE','2026-09-30','SECURITY_CODE,AVG_HOLD_NUM,HOLDER_NUM,END_DATE,SECURITY_NAME_ABBR,HOLD_NOTICE_DATE'))
+          print('RESULT',end,'daily',bool(q and q[1]==8 and any(v and v[1]==end and v[0]>=100 for v in (a,b))),'monthly_sample',bool(t and d and h and d[0]>4000 and h[0]>4000))
