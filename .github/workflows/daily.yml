@@ -61,6 +61,7 @@ jobs:
           source "$RUNNER_TEMP/board/bin/activate"
           python -m pip install --disable-pip-version-check --no-cache-dir -q -r requirements.txt
           python -B -X utf8 check_policy.py
+          python -B -X utf8 test_release.py
           python -B -X utf8 cycle.py
       - name: Save only the persistent simulation state
         if: hashFiles('deliver/report.json') != ''
@@ -113,4 +114,64 @@ jobs:
       - name: Block divergence
         if: hashFiles('deliver/report.json') != ''
         run: python -c "import json,sys;sys.exit(int(json.load(open('deliver/report.json'))['alert']))"
+      - name: Check the deployment identity without writing on manual tests
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          ENGINE_SSH: ${{ secrets.BOARD_SITE_SSH }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -f "$tmp/deploy" "$tmp/hosts"' EXIT
+          printf '%s\n' "$ENGINE_SSH" > "$tmp/deploy"
+          unset ENGINE_SSH
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$tmp/hosts"
+          export GIT_SSH_COMMAND="ssh -i $tmp/deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=$tmp/hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o BatchMode=yes"
+          git ls-remote --exit-code git@github.com:1278943518/v10-daily-board.git refs/heads/main >/dev/null
+          echo "RESULT Target readable. Manual checks never publish."
+      - name: Compare the current page again before a missed-day fallback
+        if: github.event_name == 'schedule' && hashFiles('deliver/allow') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -c core.autocrlf=false clone -q --depth 1 --branch main https://github.com/1278943518/v10-daily-board.git website
+          "$RUNNER_TEMP/board/bin/python" -B -X utf8 build/release.py
+      - name: Fast-forward a stale page only
+        if: github.event_name == 'schedule' && hashFiles('deliver/allow') != ''
+        shell: bash
+        env:
+          ENGINE_SSH: ${{ secrets.BOARD_SITE_SSH }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -f "$tmp/deploy" "$tmp/hosts"' EXIT
+          printf '%s\n' "$ENGINE_SSH" > "$tmp/deploy"
+          unset ENGINE_SSH
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$tmp/hosts"
+          export GIT_SSH_COMMAND="ssh -i $tmp/deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=$tmp/hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o BatchMode=yes"
+          test "$(TZ=Asia/Shanghai date +%F)" = "$(cut -d' ' -f3 deliver/allow)"
+          check=$(cut -d' ' -f2 deliver/allow)
+          cd website
+          test "$(sha256sum index.html | cut -d' ' -f1)" = "$check"
+          git -c core.autocrlf=false add -- index.html
+          test "$(git diff --cached --name-only)" = index.html
+          git -c user.name='1278943518' -c user.email='112154561+1278943518@users.noreply.github.com' commit -qm "V10 dashboard $(date +%F)"
+          git push -q git@github.com:1278943518/v10-daily-board.git HEAD:refs/heads/main
+      - name: Verify the live site
+        if: github.event_name == 'schedule' && hashFiles('deliver/allow') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=$(cut -d' ' -f2 deliver/allow)
+          for t in 15 25 60 90 120; do
+            sleep "$t"
+            if curl --fail --silent --max-time 20 "https://1278943518.github.io/v10-daily-board/?v=$expected" -o "$RUNNER_TEMP/online" && [ "$(sha256sum "$RUNNER_TEMP/online" | cut -d' ' -f1)" = "$expected" ]; then
+              echo 'RESULT Live page matches'
+              exit 0
+            fi
+          done
+          echo 'Live site not verified'
+          exit 1
 
