@@ -1,0 +1,43 @@
+name: Build and compare dashboard
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: production-snapshot-check
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository_id == '1515181219' && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public' && github.actor == '1278943518'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: dashboard
+    env:
+      TZ: Asia/Shanghai
+      PIP_NO_CACHE_DIR: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Prepare the isolated build
+        shell: bash
+        env:
+          ENGINE_SSH: ${{ secrets.BOARD_ENGINE_SSH }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -f "$tmp/deploy" "$tmp/hosts"' EXIT
+          printf '%s\n' "$ENGINE_SSH" > "$tmp/deploy"
+          unset ENGINE_SSH
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$tmp/hosts"
+          export GIT_SSH_COMMAND="ssh -i $tmp/deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=$tmp/hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o BatchMode=yes"
+          git clone --quiet --depth 1 --branch main git@github.com:1278943518/v10-private-engine.git build
+      - name: Check software and latest public dashboard
+        shell: bash
+        working-directory: build
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/board"
+          source "$RUNNER_TEMP/board/bin/activate"
+          python -m pip install --disable-pip-version-check --no-cache-dir -q -r requirements.txt
+          python -B -X utf8 runner.py
+
