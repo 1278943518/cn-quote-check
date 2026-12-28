@@ -1,7 +1,5 @@
 name: Check public quote responses
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 permissions: {}
 jobs:
