@@ -1,0 +1,7 @@
+{
+  "alert": false,
+  "checks": 1,
+  "date": "2026-12-28",
+  "phase": "matched",
+  "rollovers": 0
+}
