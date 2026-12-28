@@ -1,0 +1,116 @@
+name: Daily dashboard check
+on:
+  workflow_dispatch:
+    inputs:
+      init:
+        type: boolean
+        default: false
+        description: 'Initialize an empty ledger once'
+  schedule:
+    - cron: '27 8 * * 1-5'
+    - cron: '17 12 * * 1-5'
+permissions: {}
+concurrency:
+  group: production-snapshot-check
+  cancel-in-progress: false
+jobs:
+  board:
+    if: github.repository_id == '1515181219' && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public' && github.actor == '1278943518'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 47
+    environment: dashboard
+    permissions:
+      contents: write
+    env:
+      TZ: Asia/Shanghai
+      PIP_NO_CACHE_DIR: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Load versioned inputs
+        shell: bash
+        env:
+          ENGINE_SSH: ${{ secrets.BOARD_ENGINE_SSH }}
+          ALLOW_INIT: ${{ inputs.init }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -f "$tmp/deploy" "$tmp/hosts"' EXIT
+          printf '%s\n' "$ENGINE_SSH" > "$tmp/deploy"
+          unset ENGINE_SSH
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$tmp/hosts"
+          export GIT_SSH_COMMAND="ssh -i $tmp/deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=$tmp/hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o BatchMode=yes"
+          git clone --quiet --depth 1 --branch main git@github.com:1278943518/v10-private-engine.git build
+          state_ref=$(git -C build ls-remote --heads origin refs/heads/ledger)
+          if [ -n "$state_ref" ]; then
+            git clone --quiet --depth 1 --branch ledger git@github.com:1278943518/v10-private-engine.git ledger
+            test -s ledger/proof.json
+          else
+            test "$ALLOW_INIT" = true
+            git init -q -b ledger ledger
+            git -C ledger remote add origin git@github.com:1278943518/v10-private-engine.git
+            echo "FIRST_SETUP=1" >> "$GITHUB_ENV"
+          fi
+      - name: Validate session and build
+        shell: bash
+        working-directory: build
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/board"
+          source "$RUNNER_TEMP/board/bin/activate"
+          python -m pip install --disable-pip-version-check --no-cache-dir -q -r requirements.txt
+          python -B -X utf8 check_policy.py
+          python -B -X utf8 cycle.py
+      - name: Save only the persistent simulation state
+        if: hashFiles('deliver/report.json') != ''
+        shell: bash
+        env:
+          ENGINE_SSH: ${{ secrets.BOARD_ENGINE_SSH }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -f "$tmp/deploy" "$tmp/hosts"' EXIT
+          printf '%s\n' "$ENGINE_SSH" > "$tmp/deploy"
+          unset ENGINE_SSH
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$tmp/hosts"
+          export GIT_SSH_COMMAND="ssh -i $tmp/deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=$tmp/hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o BatchMode=yes"
+          cd ledger
+          test "$(git branch --show-current)" = ledger
+          test "$(git remote get-url --push origin)" = git@github.com:1278943518/v10-private-engine.git
+          git add -- data.json proof.json
+          if test -d selector; then git add -- selector; fi
+          if ! git diff --cached --quiet; then
+            git -c user.name='1278943518' -c user.email='112154561+1278943518@users.noreply.github.com' commit -qm "Session $(date +%F)"
+            git push -q origin HEAD:refs/heads/ledger
+          fi
+      - name: Publish a small integration status, no quotes or private files
+        if: hashFiles('deliver/report.json') != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,base64,subprocess,datetime as d
+          j=json.load(open('deliver/report.json'))
+          assert set(j)==set('date phase checks rollovers alert'.split()) and j['phase'] in ('matched','observe','published','fallback','discrepancy')
+          assert j['date']==d.date.today().isoformat() and type(j['alert']) is bool
+          assert all(type(j[k]) is int and 0<=j[k]<100000 for k in ['checks','rollovers'])
+          raw=(json.dumps(j,sort_keys=True,indent=2)+'\n').encode()
+          url='repos/1278943518/cn-quote-check/contents/health.json'
+          cmd=['gh','api',url]
+          p=subprocess.run(cmd,capture_output=True)
+          body={'message':'Check dashboard '+j['date'],'content':base64.b64encode(raw).decode(),'branch':'main'}
+          if not p.returncode:
+              old=json.loads(p.stdout)
+              if base64.b64decode(old['content'])==raw:raise SystemExit()
+              body['sha']=old['sha']
+          elif b'404' not in p.stderr:raise RuntimeError('Unable to read public status')
+          subprocess.run(cmd+['-X','PUT','--input','-'],input=json.dumps(body).encode(),check=True,stdout=subprocess.DEVNULL)
+          PY
+      - name: Block divergence
+        if: hashFiles('deliver/report.json') != ''
+        run: python -c "import json,sys;sys.exit(int(json.load(open('deliver/report.json'))['alert']))"
+
