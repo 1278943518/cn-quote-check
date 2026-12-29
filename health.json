@@ -1,9 +1,9 @@
 {
   "alert": false,
-  "checked_at": "2026-12-29T13:27:55+08:00",
+  "checked_at": "2026-12-29T19:42:29+08:00",
   "cloud_rollovers": 0,
-  "date": "2026-12-28",
+  "date": "2026-12-29",
   "mode": "cloud",
-  "phase": "activated",
-  "sha256": "4e2e7644ea91f429bdbee105062eaf9004638dd27e65731f755efa70270845be"
+  "phase": "published",
+  "sha256": "dcf8838fcfe99baefdde5aa72ee6dc5adbf5dc0290a604c2b6cbe7a293f08206"
 }
